@@ -5,15 +5,6 @@
   inputs,
   ...
 }:
-let
-  standard-c_cpp_configurations = [
-    {
-      "name" = "Linux";
-      "compileCommands" = "\${workspaceFolder}/builddir/compile_commands.json";
-      "intelliSenseMode" = "linux-clang-x64";
-    }
-  ];
-in
 {
   config = {
     overlays = [
@@ -131,8 +122,9 @@ in
         module = { config, ... }: {
           packages = [
             pkgs.wayland-scanner
+            pkgs.wayland-protocols
             pkgs.wayland
-
+            
             pkgs.libxkbcommon
             pkgs.libffi
           ];
@@ -169,18 +161,60 @@ in
         };
       };
 
-      cmake.module = { config, ... }: {
-        env = {
-          CMAKE_GENERATOR = "Ninja";
-          CMAKE_EXPORT_COMPILE_COMMANDS = "ON";
-          PROJECT_ROOT = lib.toString ./.;
-        };
+      cpp_cmake.module =
+        { config, ... }:
+        let
+          llvm = pkgs.llvmPackages;
+          customStdenv = llvm.libcxxStdenv;
+          cc = customStdenv.cc;
+          bintools = cc.bintools;
 
-        packages = [
-          pkgs.cmake
-          pkgs.ninja
-        ];
-      };
+          # Helper to read nix-support flag files if they exist
+          readFlags =
+            path: if builtins.pathExists path then lib.strings.trim (builtins.readFile path) else "";
+
+          # Nix wrapper suffix (e.g., x86_64_unknown_linux_gnu)
+          suffix = lib.replaceStrings [ "-" ] [ "_" ] pkgs.stdenv.targetPlatform.config;
+
+          # Filter out compiler-only flags (-stdlib=...) that ld.bfd/lld reject if passed directly
+          rawLdFlags = lib.concatStringsSep " " [
+            (readFlags "${cc}/nix-support/cc-ldflags")
+            (readFlags "${cc}/nix-support/libcxx-ldflags")
+            (readFlags "${bintools}/nix-support/libc-ldflags")
+            (readFlags "${bintools}/nix-support/libc-ldflags-before")
+          ];
+          cleanLdFlags = builtins.replaceStrings [ "-stdlib=libc++" ] [ "" ] rawLdFlags;
+        in
+        {
+          stdenv = customStdenv;
+
+          languages.c.enable = true;
+
+          env = {
+            CC = "${cc}/bin/clang";
+            CXX = "${cc}/bin/clang++";
+
+            "NIX_CC_WRAPPER_TARGET_HOST_${suffix}" = "1";
+            "NIX_BINTOOLS_WRAPPER_TARGET_HOST_${suffix}" = "1";
+
+            NIX_CFLAGS_COMPILE = lib.concatStringsSep " " [
+              (readFlags "${cc}/nix-support/cc-cflags")
+              (readFlags "${cc}/nix-support/libcxx-cxxflags")
+              (readFlags "${cc}/nix-support/libc-cflags")
+            ];
+
+            NIX_LDFLAGS = cleanLdFlags;
+
+            CMAKE_GENERATOR = "Ninja";
+            CMAKE_EXPORT_COMPILE_COMMANDS = "ON";
+            PROJECT_ROOT = lib.toString config.devenv.root;
+          };
+
+          packages = [
+            pkgs.cmake
+            pkgs.ninja
+          ];
+        };
 
       ironwail = {
         extends = [
@@ -224,7 +258,13 @@ in
               }
             ];
 
-            c_cpp_configurations = standard-c_cpp_configurations;
+            c_cpp_configurations = [
+              {
+                "name" = "Linux";
+                "compileCommands" = "\${workspaceFolder}/builddir/compile_commands.json";
+                "intelliSenseMode" = "linux-clang-x64";
+              }
+            ];
 
             devenvScripts = {
             };
@@ -272,7 +312,188 @@ in
           {
             packages = [
               pkgs.doxygen
+              pkgs.shader-slang
+              pkgs.gfxreconstruct
               pkgs.librequake
+            ];
+
+            tasks = devenvTasks;
+            scripts = devenvScripts;
+          };
+      };
+
+      daxa = {
+        extends = [
+          "cpp_cmake"
+          "mesa"
+          "wayland"
+          "vulkan"
+          "glfw"
+        ];
+        module =
+          { config, ... }:
+          let
+            vsCodeTasks = [
+            ];
+            vsCodeLaunchInputs = [
+            ];
+            vsCodeLaunchConfigurations = [
+              {
+                "name" = "Debug Active CMake Target";
+                "type" = "lldb";
+                "request" = "launch";
+                "program" = "\${command:cmake.launchTargetPath}";
+                "cwd" = "\${command:cmake.getLaunchTargetDirectory}";
+                "MIMode" = "lldb";
+              }
+            ];
+
+            c_cpp_configurations = [
+              {
+                "name" = "Linux";
+                "configurationProvider" = "ms-vscode.cmake-tools";
+                "intelliSenseMode" = "linux-clang-x64";
+              }
+            ];
+
+            devenvScripts = {
+            };
+
+            devenvTasks = {
+              "vscode:ensure-path" = {
+                exec = ''
+                  #bash
+                  mkdir -p .vscode
+                '';
+                after = [ "devenv:enterShell" ];
+              };
+              "vscode:write-tasks" = {
+                exec = ''
+                  echo $DEVENV_TASK_INPUT > .vscode/tasks.json
+                '';
+                input = {
+                  "version" = "2.0.0";
+                  "tasks" = vsCodeTasks;
+                };
+                after = [ "vscode:ensure-path" ];
+              };
+              "vscode:write-launch" = {
+                exec = ''
+                  echo $DEVENV_TASK_INPUT > .vscode/launch.json
+                '';
+                input = {
+                  "version" = "2.0.0";
+                  "inputs" = vsCodeLaunchInputs;
+                  "configurations" = vsCodeLaunchConfigurations;
+                };
+                after = [ "vscode:ensure-path" ];
+              };
+              "vscode:write-c_cpp_properties" = {
+                exec = ''
+                  echo $DEVENV_TASK_INPUT > .vscode/c_cpp_properties.json
+                '';
+                input = {
+                  "version" = "4.0.0";
+                  "configurations" = c_cpp_configurations;
+                };
+                after = [ "vscode:ensure-path" ];
+              };
+            };
+          in
+          {
+            packages = [
+              pkgs.glslang
+              pkgs.shader-slang
+              pkgs.gfxreconstruct
+            ];
+
+            tasks = devenvTasks;
+            scripts = devenvScripts;
+          };
+      };
+
+      nographicsapi = {
+        extends = [
+          "cpp_cmake"
+          "mesa"
+          "wayland"
+          "vulkan"
+        ];
+        module =
+          { config, ... }:
+          let
+            vsCodeTasks = [
+            ];
+            vsCodeLaunchInputs = [
+            ];
+            vsCodeLaunchConfigurations = [
+              {
+                "name" = "Debug Active CMake Target";
+                "type" = "lldb";
+                "request" = "launch";
+                "program" = "\${command:cmake.launchTargetPath}";
+                "cwd" = "\${command:cmake.getLaunchTargetDirectory}";
+                "MIMode" = "lldb";
+              }
+            ];
+
+            c_cpp_configurations = [
+              {
+                "name" = "Linux";
+                "configurationProvider" = "ms-vscode.cmake-tools";
+                "intelliSenseMode" = "linux-clang-x64";
+              }
+            ];
+
+            devenvScripts = {
+            };
+
+            devenvTasks = {
+              "vscode:ensure-path" = {
+                exec = ''
+                  #bash
+                  mkdir -p .vscode
+                '';
+                after = [ "devenv:enterShell" ];
+              };
+              "vscode:write-tasks" = {
+                exec = ''
+                  echo $DEVENV_TASK_INPUT > .vscode/tasks.json
+                '';
+                input = {
+                  "version" = "2.0.0";
+                  "tasks" = vsCodeTasks;
+                };
+                after = [ "vscode:ensure-path" ];
+              };
+              "vscode:write-launch" = {
+                exec = ''
+                  echo $DEVENV_TASK_INPUT > .vscode/launch.json
+                '';
+                input = {
+                  "version" = "2.0.0";
+                  "inputs" = vsCodeLaunchInputs;
+                  "configurations" = vsCodeLaunchConfigurations;
+                };
+                after = [ "vscode:ensure-path" ];
+              };
+              "vscode:write-c_cpp_properties" = {
+                exec = ''
+                  echo $DEVENV_TASK_INPUT > .vscode/c_cpp_properties.json
+                '';
+                input = {
+                  "version" = "4.0.0";
+                  "configurations" = c_cpp_configurations;
+                };
+                after = [ "vscode:ensure-path" ];
+              };
+            };
+          in
+          {
+            packages = [
+              pkgs.glslang
+              pkgs.shader-slang
+              pkgs.gfxreconstruct
             ];
 
             tasks = devenvTasks;
