@@ -19,6 +19,7 @@
         glslang = final.callPackage ./packages/glslang.nix { };
         wasted-hvcc = final.callPackage ./packages/wasted-hvcc.nix { };
         daxa = final.callPackage ./packages/daxa.nix { };
+        nographicsapi = final.callPackage ./packages/nographicsapi.nix { };
       })
     ];
 
@@ -56,10 +57,12 @@
             packages = [
               pkgs.python3
               pkgs.meson
+              pkgs.cmake
               pkgs.ninja
               pkgs.pkg-config
               llvm.clang-tools
               llvm.lld
+
             ];
 
             env = {
@@ -76,6 +79,10 @@
               ];
 
               NIX_LDFLAGS = cleanLdFlags;
+
+              CMAKE_GENERATOR = "Ninja";
+              CMAKE_EXPORT_COMPILE_COMMANDS = "ON";
+              PROJECT_ROOT = lib.toString config.devenv.root;
             };
           };
       };
@@ -124,7 +131,7 @@
             pkgs.wayland-scanner
             pkgs.wayland-protocols
             pkgs.wayland
-            
+
             pkgs.libxkbcommon
             pkgs.libffi
           ];
@@ -211,10 +218,107 @@
           };
 
           packages = [
+            pkgs.python3
             pkgs.cmake
             pkgs.ninja
           ];
         };
+
+      quux = {
+        extends = [
+          "cpp_meson"
+          "mesa"
+          "wayland"
+          "vulkan"
+          "sdl3"
+        ];
+        module =
+          { config, ... }:
+          let
+            vsCodeTasks = [
+            ];
+            vsCodeLaunchInputs = [
+            ];
+            vsCodeLaunchConfigurations = [
+              {
+                "name" = "(lldb) quux";
+                "type" = "lldb";
+                "request" = "launch";
+                "envFile" = "\${workspaceFolder}/builddir/meson-vscode.env";
+                "program" = "\${workspaceFolder}/builddir/quux";
+                "args" = [
+                  "-basedir"
+                  "${pkgs.librequake}"
+                ];
+                "stopAtEntry" = false;
+                "cwd" = "\${workspaceFolder}/builddir";
+                "environment" = [ ];
+                "externalConsole" = false;
+                "MIMode" = "lldb";
+              }
+            ];
+
+            c_cpp_configurations = [
+              {
+                "name" = "Linux";
+                "compileCommands" = "\${workspaceFolder}/builddir/compile_commands.json";
+                "intelliSenseMode" = "linux-clang-x64";
+              }
+            ];
+
+            devenvScripts = {
+            };
+
+            devenvTasks = {
+              "vscode:ensure-path" = {
+                exec = ''
+                  #bash
+                  mkdir -p .vscode
+                '';
+                after = [ "devenv:enterShell" ];
+              };
+              "vscode:write-tasks" = {
+                exec = ''
+                  echo $DEVENV_TASK_INPUT > .vscode/tasks.json
+                '';
+                input = {
+                  "version" = "2.0.0";
+                  "tasks" = vsCodeTasks;
+                };
+                after = [ "vscode:ensure-path" ];
+              };
+              "vscode:write-launch" = {
+                exec = ''
+                  echo $DEVENV_TASK_INPUT > .vscode/launch.json
+                '';
+                input = {
+                  "version" = "2.0.0";
+                  "configurations" = vsCodeLaunchConfigurations;
+                };
+                after = [ "vscode:ensure-path" ];
+              };
+              "vscode:write-c_cpp_properties" = {
+                exec = ''
+                  echo $DEVENV_TASK_INPUT > .vscode/c_cpp_properties.json
+                '';
+                input = {
+                  "version" = "4.0.0";
+                  "configurations" = c_cpp_configurations;
+                };
+                after = [ "vscode:ensure-path" ];
+              };
+            };
+          in
+          {
+            packages = [
+              pkgs.shader-slang
+              pkgs.spirv-tools
+            ];
+
+            tasks = devenvTasks;
+            scripts = devenvScripts;
+          };
+      };
 
       ironwail = {
         extends = [
